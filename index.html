@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#050405">
-  <title>새벽, 전화를 걸기 직전</title>
+  <title>Playlist 7</title>
   <style>
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #050405; cursor: none; }
     canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
   </style>
 </head>
 <body>
-  <canvas role="img" aria-label="은은하게 밝힌 차 안과 창밖의 밤거리. 차가 지나갈 때 젖은 도로의 빛이 천천히 흔들리는 컬러 ASCII 작품"></canvas>
+  <canvas role="img" aria-label="밤거리의 가게 불이 꺼졌다 켜지고 차량이 차선을 따라 오가는 컬러 ASCII 작품"></canvas>
   <script>
     (() => {
       'use strict';
@@ -124,7 +124,7 @@
         const scaleY = rows * source.naturalHeight / cropHeight;
         const moveX = -left * columns / cropWidth;
         const moveY = -top * rows / cropHeight;
-        const x0 = clamp(Math.floor(0.565 * scaleX + moveX) - 2, 0, columns);
+        const x0 = clamp(Math.floor(0.385 * scaleX + moveX) - 2, 0, columns);
         const x1 = clamp(Math.ceil(0.956 * scaleX + moveX) + 2, 0, columns);
         const y0 = clamp(Math.floor(0.111 * scaleY + moveY) - 2, 0, rows);
         const y1 = clamp(Math.ceil(0.488 * scaleY + moveY) + 2, 0, rows);
@@ -237,22 +237,29 @@
         sample.restore();
       }
 
-      function wetPavement(time) {
+      function storefrontPower(time) {
+        const first = ease(7, 7.65, time) * (1 - ease(12.3, 13.1, time));
+        const second = ease(28.8, 29.7, time) * (1 - ease(35.4, 36.2, time));
+        return 1 - 0.96 * Math.max(first, second);
+      }
+
+      function paintBackdrop(time) {
         const { columns, scaleX, scaleY, moveX, moveY, original, background, streetPixels } = layout;
         const { x0, x1, y0, y1 } = background;
         const sourcePixels = original.data;
         const preview = streetPixels.data;
         const phase = time * Math.PI / 24;
+        const shopOff = 1 - storefrontPower(time);
 
         // Bend the light already in the photograph across the wet portion of the road.
         for (let row = y0; row < y1; row++) {
           const y = (row + 0.5 - moveY) / scaleY;
           const sourceRow = row * columns;
           const targetRow = (row - y0) * (x1 - x0);
-          const depth = ease(0.311, 0.444, y);
-          const near = Math.max(0, y - 0.312);
-          const leftEdge = 0.773 - near * 1.61;
-          const rightEdge = 0.797 + near * 1.13;
+          const depth = ease(0.339, 0.444, y);
+          const near = Math.max(0, y - 0.333);
+          const leftEdge = 0.761 - near * 0.84;
+          const rightEdge = 0.806 + near * 1.00;
           for (let col = x0; col < x1; col++) {
             const x = (col + 0.5 - moveX) / scaleX;
             const i = (sourceRow + col) * 4;
@@ -276,6 +283,22 @@
               preview[out] = sourcePixels[i];
               preview[out + 1] = sourcePixels[i + 1];
               preview[out + 2] = sourcePixels[i + 2];
+            }
+            // Fade the photographed shop windows as well as the warm pool on the sidewalk.
+            if (shopOff > 0 && x < 0.62 && y > 0.152 && y < 0.46) {
+              const panes = ease(0.398, 0.415, x) * (1 - ease(0.550, 0.559, x))
+                * ease(0.160 + (x - 0.41) * 0.30, 0.183 + (x - 0.41) * 0.30, y)
+                * (1 - ease(0.313, 0.336, y));
+              const clearOfMirror = 1 - (1 - ease(0.426, 0.447, x)) * ease(0.260, 0.295, y);
+              const warmSpill = Math.exp(-(((x - 0.492) / 0.098) ** 2 + ((y - 0.418) / 0.032) ** 2))
+                * ease(0.367, 0.398, y) * (1 - ease(sill - 0.007, sill + 0.007, y));
+              const facade = Math.exp(-(((x - 0.500) / 0.07) ** 2 + ((y - 0.344) / 0.08) ** 2))
+                * (1 - ease(0.374, 0.406, y));
+              const dim = shopOff * clamp(0.90 * panes * clearOfMirror + 0.42 * warmSpill
+                + 0.16 * facade * clearOfMirror, 0, 0.91);
+              preview[out] *= 1 - dim;
+              preview[out + 1] *= 1 - dim * 0.96;
+              preview[out + 2] *= 1 - dim * 0.83;
             }
             preview[out + 3] = 255;
           }
@@ -317,49 +340,67 @@
           0.09 + 0.05 * Math.sin(time * Math.PI / 4));
       }
 
-      function paintVehicle(pass, time) {
+      function vehiclePose(pass, time) {
         const [start, duration, direction, offset] = pass;
         const progress = wrap(time - start, nightLength) / duration;
-        if (progress >= 1) return;
+        if (progress >= 1) return null;
         const front = direction === 'front';
-        const distance = (front ? progress : 1 - progress) ** 1.72;
-        const x = (front ? 0.786 + distance * 0.177 : 0.778 - distance * 0.136) + offset;
-        const y = 0.316 + distance * (front ? 0.151 : 0.145);
-        const width = 0.014 + 0.142 * distance;
+        // Project world-space travel down the two lanes toward a shared vanishing point.
+        const travel = front ? progress : 1 - progress;
+        const perspective = 2.3;
+        const horizon = 1 / (1 + perspective);
+        const distance = (1 / (1 + perspective * (1 - travel)) - horizon) / (1 - horizon);
+        const x = front
+          ? 0.780 + distance * (0.160 + offset)
+          : 0.763 - distance * (0.036 + offset);
+        const y = 0.332 + distance * (front ? 0.155 : 0.130);
+        const width = 0.008 + 0.103 * distance;
         const opacity = ease(0, 0.08, progress) * (1 - ease(0.86, 1, progress));
+        return { direction, front, x, y, width, distance, opacity };
+      }
+
+      function paintVehicle(pose, time) {
+        const { direction, front, x, y, width, distance, opacity } = pose;
         const hue = front ? '210,235,255' : '255,45,31';
+        const sprite = sprites[direction];
+        const height = sprite
+          ? width * sprite.height / sprite.width * (source.naturalWidth / source.naturalHeight) * 0.88
+          : width * 0.94;
+        // Lamp positions are measured on the cutouts after turning them along their lanes.
+        const lamps = front ? [-0.17, 0.39] : [-0.43, 0.13];
+        const lampY = y - height * (front ? 0.44 : 0.54);
 
         sample.globalCompositeOperation = 'screen';
-        rippleReflection(x - width * 0.19, y, width * 0.29, 0.031 + distance * 0.085,
-          hue, 0.70 * opacity, time);
-        rippleReflection(x + width * 0.18, y, width * 0.24, 0.027 + distance * 0.079,
-          hue, 0.61 * opacity, time);
+        for (const lamp of lamps) {
+          rippleReflection(x + width * lamp, y + 0.002, width * 0.23, 0.024 + distance * 0.061,
+            hue, 0.54 * opacity, time);
+        }
         sample.globalCompositeOperation = 'source-over';
-        glow(x + width * 0.11, y + 0.004, width * 0.58, width * 0.23,
+        glow(x, y + 0.004, width * 0.61, width * 0.15,
           '10,7,12', opacity * 0.72);
 
-        const sprite = sprites[direction];
         if (sprite) {
-          const height = width * sprite.height / sprite.width * (source.naturalWidth / source.naturalHeight);
+          sample.save();
           sample.globalAlpha = opacity;
+          sample.translate(x, y);
+          sample.scale(-1, 1);
           sample.drawImage(spriteSheet, sprite.left, sprite.top, sprite.width, sprite.height,
-            x - width / 2, y - height, width, height);
-          sample.globalAlpha = 1;
+            -width / 2, -height, width, height);
+          sample.restore();
         }
 
         sample.globalCompositeOperation = 'screen';
-        const lampY = y - width * 0.21;
-        glow(x - width * 0.27, lampY, width * 0.33, width * 0.28, hue, opacity * 0.65);
-        glow(x + width * 0.23, lampY, width * 0.32, width * 0.26, hue, opacity * 0.65);
-        glow(x - width * 0.27, lampY, width * 0.092, width * 0.085, hue, opacity * 0.78);
-        glow(x + width * 0.23, lampY, width * 0.092, width * 0.085, hue, opacity * 0.78);
+        for (const lamp of lamps) {
+          glow(x + width * lamp, lampY, width * 0.23, width * 0.21, hue, opacity * 0.49);
+          glow(x + width * lamp, lampY, width * 0.080, width * 0.073, hue, opacity * 0.78);
+        }
       }
 
       function paintStreet(time) {
         const { columns, rows, cellWidth, cellHeight, scaleX, scaleY, moveX, moveY, background } = layout;
         const { x0, x1, y0, y1 } = background;
         if (x0 === x1 || y0 === y1) return;
-        wetPavement(time);
+        paintBackdrop(time);
         sample.save();
         sample.setTransform(scaleX, 0, 0, scaleY, moveX, moveY);
         sample.beginPath();
@@ -368,8 +409,9 @@
         sample.clip();
         sample.globalCompositeOperation = 'screen';
         paintSignal(time);
-        const active = passes.filter(([start, duration]) => wrap(time - start, nightLength) < duration);
-        for (const pass of active) paintVehicle(pass, time);
+        const active = passes.map(pass => vehiclePose(pass, time)).filter(Boolean);
+        active.sort((a, b) => a.y - b.y);
+        for (const pose of active) paintVehicle(pose, time);
         sample.restore();
 
         const rgba = sample.getImageData(0, 0, columns, rows).data;
