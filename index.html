@@ -11,7 +11,7 @@
   </style>
 </head>
 <body>
-  <canvas role="img" aria-label="앞유리에 맺힌 빗방울과 그 위를 스치는 차 불빛, 젖은 밤거리를 담은 컬러 ASCII 작품"></canvas>
+  <canvas role="img" aria-label="빗방울이 맺힌 앞유리 너머로 푸른 건물 창 불빛이 천천히 켜지고 꺼지는 밤거리 ASCII 작품"></canvas>
   <script>
     (() => {
       'use strict';
@@ -44,6 +44,9 @@
       ];
       const street = [[0.565, 0.111], [0.956, 0.111], [0.948, 0.488], [0.781, 0.461], [0.565, 0.426]];
       const windshield = [[0, 0], [0.390, 0], [0.270, 0.191], [0.178, 0.349], [0, 0.323]];
+      // Each row gives the start, full brightness, start of dimming, and end in seconds.
+      const windowCycle = 152;
+      const windowLighting = [[-13, -7, 9, 15], [26, 34, 57, 64], [70, 74, 81, 86], [109, 116, 126, 132]];
       let layout;
       let sprites;
       let needsLayout = true;
@@ -163,6 +166,7 @@
             Math.max(1, background.y1 - background.y0)) };
         lightCabin();
         fadeStaticSignal();
+        layout.buildingWindow = prepareBuildingWindow(boundsFor(0.083, 0.048, 0.187, 0.200));
         sample.putImageData(original, 0, 0);
         screen.font = '700 ' + fontSize + 'px ' + font;
         screen.textAlign = 'center';
@@ -215,6 +219,66 @@
             rgba[i] = byte(rgba[i] - red * Math.min(0.95, lamp + 0.82 * road));
           }
         }
+      }
+
+      function prepareBuildingWindow({ x0, x1, y0, y1 }) {
+        if (x0 === x1 || y0 === y1) return null;
+        const { columns, scaleX, scaleY, moveX, moveY, original } = layout;
+        const width = x1 - x0;
+        const pixels = sample.createImageData(width, y1 - y0);
+        const dark = new Uint8ClampedArray(pixels.data.length);
+        const light = new Float32Array(pixels.data.length);
+        const paneEdge = (min, max, blur, value) => ease(min - blur, min, value) * (1 - ease(max, max + blur, value));
+        for (let row = y0; row < y1; row++) {
+          const y = (row + 0.5 - moveY) / scaleY;
+          for (let column = x0; column < x1; column++) {
+            const x = (column + 0.5 - moveX) / scaleX;
+            const src = (row * columns + column) * 4;
+            const dest = ((row - y0) * width + column - x0) * 4;
+            const [r, g, b] = original.data.subarray(src, src + 3);
+            const luma = luminance(r, g, b);
+            const feather = paneEdge(0.100, 0.168, 0.015, x) * paneEdge(0.070, 0.173, 0.022, y);
+            const halo = Math.exp(-(((x - 0.134) / 0.033) ** 2 + ((y - 0.125) / 0.062) ** 2)) * feather;
+            const existingLight = ease(0.22, 0.67, halo) * ease(1, 16, Math.max(g, b) - r) * ease(15, 62, luma);
+            const shade = 1 - 0.90 * existingLight;
+
+            // Align the two softened panes to the facade visible through the rain.
+            const facadeX = x - (y - 0.12) * 0.075;
+            const facadeY = y + (x - 0.134) * 0.20;
+            const panes = Math.max(paneEdge(0.117, 0.128, 0.003, facadeX),
+              0.77 * paneEdge(0.133, 0.146, 0.003, facadeX)) * paneEdge(0.105, 0.143, 0.007, facadeY);
+            const exposure = (0.60 * panes + 0.13 * halo) * (0.52 + 0.48 * ease(12, 66, luma));
+            dark[dest] = byte(r * shade);
+            dark[dest + 1] = byte(g * shade);
+            dark[dest + 2] = byte(b * shade);
+            light[dest] = exposure * 48 + r * (1 - shade);
+            light[dest + 1] = exposure * 138 + g * (1 - shade);
+            light[dest + 2] = exposure * 166 + b * (1 - shade);
+            pixels.data[dest + 3] = 255;
+          }
+        }
+        return { x0, y0, pixels, dark, light };
+      }
+
+      function windowPower(seconds) {
+        let power = 0;
+        for (const [start, lit, dim, end] of windowLighting) {
+          const elapsed = wrap(seconds - start, windowCycle);
+          power = Math.max(power, ease(0, lit - start, elapsed) * (1 - ease(dim - start, end - start, elapsed)));
+        }
+        return power;
+      }
+
+      function paintBuildingWindow(power) {
+        const building = layout.buildingWindow;
+        if (!building) return;
+        const { x0, y0, pixels, dark, light } = building;
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          pixels.data[i] = dark[i] + light[i] * power;
+          pixels.data[i + 1] = dark[i + 1] + light[i + 1] * power;
+          pixels.data[i + 2] = dark[i + 2] + light[i + 2] * power;
+        }
+        sample.putImageData(pixels, x0, y0);
       }
 
       function paintCells(rgba, bounds) {
@@ -435,38 +499,22 @@
         sample.clip();
       }
 
-      function paintWindshield(time, vehicles) {
+      function paintWindshield(time, windowLight) {
         const { original, glass: { x0, x1, y0, y1 } } = layout;
         sample.putImageData(original, 0, 0, x0, y0, x1 - x0, y1 - y0);
+        paintBuildingWindow(windowLight);
         clipToScene(windshield);
         sample.globalCompositeOperation = 'screen';
 
         const shop = storefrontPower(time);
         const cool = '172,208,243';
         const warm = '239,163,102';
-        let headlight = 0;
-        let reflectionX = 0;
-        for (const car of vehicles) {
-          if (!car.front) continue;
-          const strength = ease(0.38, 0.79, car.distance) * car.opacity;
-          headlight += strength;
-          reflectionX += strength * (0.295 - car.distance * 0.26);
-        }
-        const lightX = headlight > 0 ? reflectionX / headlight : 0;
-        if (headlight > 0) {
-          sample.save();
-          sample.translate(lightX, 0.216);
-          sample.rotate(-0.29);
-          glow(0, 0, 0.105, 0.044, cool, headlight * 0.18);
-          glow(0, 0.015, 0.072, 0.012, cool, headlight * 0.12);
-          sample.restore();
-        }
         glow(0.254, 0.099, 0.113, 0.139, warm, shop * 0.085);
 
         for (const { x, y, size, light } of beads) {
-          const beam = headlight * Math.exp(-(((x - lightX) / 0.075) ** 2));
+          const reflected = windowLight * Math.exp(-(((x - 0.134) / 0.061) ** 2 + ((y - 0.125) / 0.115) ** 2));
           const highlight = x > 0.16 ? warm : cool;
-          glow(x, y, size, size * 1.35, highlight, light * (0.48 + 0.35 * shop) + beam * 0.23);
+          glow(x, y, size, size * 1.35, highlight, light * (0.48 + 0.35 * shop) + reflected * 0.21);
           glow(x - size * 0.26, y + size * 0.34, size * 0.54, size * 0.72, cool, light * 0.40);
         }
 
@@ -504,13 +552,14 @@
         screen.restore();
       }
 
-      function paintNight(time) {
+      function paintNight(seconds) {
         const { columns, rows, background, glass } = layout;
+        const time = wrap(seconds, nightLength);
         const visible = ({ x0, x1, y0, y1 }) => x1 > x0 && y1 > y0;
         const glassInView = visible(glass);
         const streetInView = visible(background);
         const vehicles = passes.map(pass => vehiclePose(pass, time)).filter(Boolean).sort((a, b) => a.y - b.y);
-        if (glassInView) paintWindshield(time, vehicles);
+        if (glassInView) paintWindshield(time, windowPower(seconds));
         if (streetInView) paintStreet(time, vehicles);
 
         const rgba = sample.getImageData(0, 0, columns, rows).data;
@@ -526,7 +575,7 @@
         }
         if (layout && now - lastFrame >= (motion.matches ? 88 : 48)) {
           const seconds = now * 0.001 * (motion.matches ? 0.53 : 1);
-          paintNight(wrap(seconds, nightLength));
+          paintNight(seconds);
           lastFrame = now;
         }
         requestAnimationFrame(frame);
